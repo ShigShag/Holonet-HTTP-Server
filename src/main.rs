@@ -159,10 +159,11 @@ async fn main() -> std::io::Result<()> {
 
         App::new()
             .wrap(Logger::default())
+            .app_data(web::PayloadConfig::new(10 * 1024 * 1024 * 1024)) // 10 GB max payload
             .app_data(web::Data::new(state))
             .configure(app::register_urls)
     })
-    .workers(1);
+    .workers(num_cpus::get());
 
     // Print startup messages before starting the server
     print_startup_messages(&Args::parse());

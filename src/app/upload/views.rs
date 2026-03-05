@@ -4,7 +4,7 @@ use futures::StreamExt;
 use path_clean::PathClean;
 use sanitize_filename;
 use std::path::PathBuf;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, BufWriter};
 
 use crate::State;
 
@@ -103,28 +103,18 @@ pub async fn upload(
 
     let mut total_bytes_written: u64 = 0;
 
-    // Set chunk size to 4 Megabytes
-    let chunk_size = 1024 * 1024 * 4;
+    // Wrap file in a BufWriter with an 8MB buffer to minimize syscalls
+    let mut writer = BufWriter::with_capacity(1024 * 1024 * 8, file);
 
-    // Create a buffer to read in the data
-    let mut read_buffer: Vec<u8> = Vec::new();
-
-    let mut writer = file;
-
-    // Stream payload
+    // Stream payload directly to BufWriter — no intermediate buffer needed
     while let Some(chunk) = payload.next().await {
         match chunk {
             Ok(data) => {
-                read_buffer.extend_from_slice(&data);
-                // If we exceed the chunk size it is time to write
-                if read_buffer.len() >= chunk_size {
-                    writer.write_all(&read_buffer).await.map_err(|e| {
-                        log::error!("Write error: {}", e);
-                        actix_web::error::ErrorInternalServerError("Write failure")
-                    })?;
-                    total_bytes_written += read_buffer.len() as u64;
-                    read_buffer.clear();
-                }
+                writer.write_all(&data).await.map_err(|e| {
+                    log::error!("Write error: {}", e);
+                    actix_web::error::ErrorInternalServerError("Write failure")
+                })?;
+                total_bytes_written += data.len() as u64;
             }
             Err(err) => {
                 log::error!("{}", err);
@@ -133,16 +123,7 @@ pub async fn upload(
         }
     }
 
-    // Write any remaining data in the buffer
-    if !read_buffer.is_empty() {
-        writer.write_all(&read_buffer).await.map_err(|e| {
-            log::error!("Write error: {}", e);
-            actix_web::error::ErrorInternalServerError("Write failure")
-        })?;
-        total_bytes_written += read_buffer.len() as u64;
-    }
-
-    // Flush buffer
+    // Flush remaining buffered data to disk
     writer.flush().await.map_err(|e| {
         log::error!("Flush error: {}", e);
         actix_web::error::ErrorInternalServerError("Flush failure")
